@@ -1,12 +1,16 @@
 import re
 import os
+import time
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
-from selenium.common.exceptions import TimeoutException, WebDriverException
+from selenium.common.exceptions import TimeoutException
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
+# Format duration into human-readable string
 def format_duration(seconds):
+    if seconds is None:
+        return "N/A"
     if seconds < 1:
         return f"{seconds:.2f} seconds"
     elif seconds < 60:
@@ -16,6 +20,7 @@ def format_duration(seconds):
         remaining_seconds = seconds % 60
         return f"{minutes}m {remaining_seconds:.1f}s"
 
+# Extract title from raw HTML
 def extract_title_from_html(html_content):
     try:
         title_match = re.search(r'<title[^>]*>([^<]*)</title>', html_content, re.IGNORECASE)
@@ -26,11 +31,29 @@ def extract_title_from_html(html_content):
     except Exception:
         return "No Title"
 
-def take_screenshot(url, save_path, wait_time=5):
+# Take screenshot of a page and measure fetch duration
+def take_screenshot(url, save_path, wait_time=5, page_timeout=60):
+    """
+    Capture a screenshot of a given URL using headless Chrome.
+
+    Args:
+        url (str): target website URL.
+        save_path (str): file path where screenshot will be saved.
+        wait_time (int, optional): max seconds to wait for <body> to load (default=5).
+        page_timeout (int, optional): max seconds to wait for page load in driver.get (default=60).
+
+    Returns:
+        dict: {
+            "success": bool,
+            "duration": float or None,
+            "title": str or None,
+            "screenshot_path": str or None,
+            "error": str or None
+        }
+    """
     options = Options()
     options.add_argument('--headless')
-    options.add_argument('--headless=new')
-    options.add_argument('--window-size=1200,900')
+    options.add_argument('--window-size=1280,800')
     options.add_argument('--disable-gpu')
     options.add_argument('--no-sandbox')
     options.add_argument('--disable-dev-shm-usage')
@@ -40,101 +63,110 @@ def take_screenshot(url, save_path, wait_time=5):
     options.add_argument('--disable-notifications')
     options.add_argument('--disable-extensions')
     options.add_argument('--disable-popup-blocking')
+
     driver = None
+    start_time = None
+    duration = None
+    title = None
+
     try:
         driver = webdriver.Chrome(options=options)
-        driver.set_page_load_timeout(20)
+        driver.set_page_load_timeout(page_timeout)
+
+        # Start timing
+        start_time = time.time()
         driver.get(url)
+
+        # Wait for <body> up to wait_time
         try:
             WebDriverWait(driver, wait_time).until(
                 EC.presence_of_element_located(("tag name", "body"))
             )
         except TimeoutException:
-            pass
+            pass  # continue even if timeout
+
+        duration = time.time() - start_time
+
+        # Extract title
+        try:
+            html = driver.page_source or ""
+            title = extract_title_from_html(html)
+        except Exception:
+            title = "No Title"
+
+        # Ensure folder exists
+        os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
         driver.save_screenshot(save_path)
-        return True
+
+        return {
+            "success": True,
+            "duration": duration,
+            "title": title,
+            "screenshot_path": save_path,
+            "error": None
+        }
+
     except Exception as e:
-        print(f"Error taking screenshot for {url}: {e}")
+        if start_time:
+            try:
+                duration = time.time() - start_time
+            except Exception:
+                duration = None
+
+        screenshot_path = None
         if driver:
             try:
+                os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
                 driver.save_screenshot(save_path)
-                return True
+                screenshot_path = save_path
             except Exception:
-                return False
-        return False
+                screenshot_path = None
+
+        return {
+            "success": False,
+            "duration": duration,
+            "title": title,
+            "screenshot_path": screenshot_path,
+            "error": str(e)
+        }
+
     finally:
         if driver:
-            driver.quit()
+            try:
+                driver.quit()
+            except Exception:
+                pass
 
-def save_html_report(subdomains, source_mapping, subdomain_status, output_file, report_title="Scan Report"):
-    html_content = f"""
-    <html>
-    <head>
-        <title>{report_title}</title>
-        <style>
-            body {{ font-family: Arial, sans-serif; background: #f4f4f4; }}
-            table {{ border-collapse: collapse; margin: 20px 0; background: #fff; }}
-            th, td {{ border: 1px solid #ccc; padding: 8px 12px; }}
-            th {{ background: #eee; }}
-            img.screenshot {{ max-width: 1200px; max-height: 800px; border: 2px solid #222; display: block; }}
-        </style>
-    </head>
-    <body>
-    <h1>{report_title}</h1>
-    <h2>Subdomains</h2>
-    <table>
-        <tr>
-            <th>Subdomain</th>
-            <th>Page Title</th>
-            <th>Redirect URL</th>
-            <th>Screenshots</th>
-        </tr>
-    """
 
-    for sub in subdomains:
-        status = subdomain_status.get(sub, {})
-        screenshots = status.get("screenshots", {})
-        screenshot_html = ""
-        if isinstance(screenshots, dict):
-            for proto, img_path in screenshots.items():
-                if img_path and os.path.exists(img_path):
-                    rel_path = os.path.relpath(img_path, os.path.dirname(output_file))
-                    screenshot_html += f'<div><b>{proto.upper()}:</b><br><img src="{rel_path}" class="screenshot"></div>'
-                elif img_path and (img_path.startswith("http://") or img_path.startswith("https://")):
-                    screenshot_html += f'<div><b>{proto.upper()}:</b><br><img src="{img_path}" class="screenshot"></div>'
-        elif isinstance(screenshots, list):
-            for img_path in screenshots:
-                if img_path and os.path.exists(img_path):
-                    rel_path = os.path.relpath(img_path, os.path.dirname(output_file))
-                    screenshot_html += f'<img src="{rel_path}" class="screenshot">'
-                elif img_path and (img_path.startswith("http://") or img_path.startswith("https://")):
-                    screenshot_html += f'<img src="{img_path}" class="screenshot">'
-        elif isinstance(screenshots, str):
-            if screenshots and os.path.exists(screenshots):
-                rel_path = os.path.relpath(screenshots, os.path.dirname(output_file))
-                screenshot_html += f'<img src="{rel_path}" class="screenshot">'
-            elif screenshots and (screenshots.startswith("http://") or screenshots.startswith("https://")):
-                screenshot_html += f'<img src="{screenshots}" class="screenshot">'
+"""
+Utility functions:
 
-        page_title = "No Title"
-        if status.get('http_title'):
-            page_title = status.get('http_title')
-        elif status.get('https_title'):
-            page_title = status.get('https_title')
+1. format_duration(seconds)
+    - Input:
+        seconds (float): duration in seconds.
+    - Output:
+        str: human-readable string representation of the duration
+             (e.g. "0.53 seconds", "2m 15.6s", "N/A").
 
-        html_content += (
-            f"<tr>"
-            f"<td>{sub}</td>"
-            f"<td>{page_title}</td>"
-            f"<td>{status.get('redirect_url', '')}</td>"
-            f"<td>{screenshot_html}</td>"
-            f"</tr>"
-        )
-    html_content += "</table></body></html>"
-    try:
-        with open(output_file, 'w', encoding='utf-8') as f:
-            f.write(html_content)
-        return True
-    except Exception as e:
-        print(f"Error saving HTML report to {output_file}: {e}")
-        return False
+2. extract_title_from_html(html_content)
+    - Input:
+        html_content (str): raw HTML content of a page.
+    - Output:
+        str: the <title> of the page if found (max 100 chars),
+             or "No Title" if not found or on error.
+
+3. take_screenshot(url, save_path, wait_time=5, page_timeout=60)
+    - Inputs:
+        url (str): the website URL to capture.
+        save_path (str): file path where the screenshot will be saved.
+        wait_time (int, optional): seconds to wait for the page body to load (default: 5).
+        page_timeout (int, optional): max seconds to allow driver.get before TimeoutException (default: 60).
+    - Output:
+        dict: {
+            "success": bool,
+            "duration": float or None,
+            "title": str or None,
+            "screenshot_path": str or None,
+            "error": str or None
+        }
+"""

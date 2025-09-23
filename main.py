@@ -1,9 +1,19 @@
 import argparse
 from cyma_intel import CymaIntelligence
-from utils import format_duration, save_html_report
+from utils import format_duration
+from html_report import save_html_report
 from banner import print_banner
 import json
 import csv
+import requests
+
+def fetch_headers(url, timeout=5):
+    try:
+        response = requests.get(url, timeout=timeout, verify=False)
+        return dict(response.headers)
+    except Exception as e:
+        print(f"Failed to get headers for {url}: {e}")
+        return {}
 
 def main():
     print_banner()
@@ -32,6 +42,16 @@ def main():
     )
 
     subdomains, source_mapping = cyma.run_enumeration()
+
+    # --- PATCH: Fetch headers for each subdomain ---
+    for sub in subdomains:
+        status = cyma.subdomain_status.get(sub, {})
+        if status.get('http'):
+            status['http_headers'] = fetch_headers(f"http://{sub}")
+        if status.get('https'):
+            status['https_headers'] = fetch_headers(f"https://{sub}")
+        cyma.subdomain_status[sub] = status
+    # ------------------------------------------------
 
     cyma.display_timing_summary()
     cyma.display_summary_statistics(subdomains)
@@ -93,7 +113,7 @@ def main():
             ])
     print(f"\033[92m[+] CSV results written to {csv_file}\033[0m")
 
-    # HTML results (NEW)
+    # HTML results
     html_file = f"{output_base}.html"
     save_html_report(
         subdomains=subdomains,
@@ -108,3 +128,18 @@ def main():
 
 if __name__ == "__main__":
     main()
+# -----------------------------------------------------------------------------
+# Cyma Intelligence – Main Script
+#
+# This script is the entry point for the CymaIntelligence subdomain
+# enumeration tool. It:
+#   • Parses command-line arguments (target domain, threads, timeouts, API keys)
+#   • Creates a CymaIntelligence instance with those inputs
+#   • Runs subdomain enumeration and status checks
+#   • Optionally fetches HTTP/HTTPS headers for each subdomain
+#   • Displays timing and summary statistics
+#   • Saves results to TXT, JSON, CSV, and HTML report files
+#
+# Example usage:
+#     python main.py example.com -t 10 --timeout 40
+# -----------------------------------------------------------------------------
